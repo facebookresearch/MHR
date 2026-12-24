@@ -58,7 +58,9 @@ jobs:
 
       - name: Download assets
         if: steps.update.outputs.changed == 'true'
-        run: pixi run --frozen download-assets
+        run: |
+          pixi run --frozen download-assets
+          pixi run --frozen download-assets --lod 1
 
       - name: Run tests and demo in every environment
         id: test

@@ -39,7 +39,9 @@ pixi run download-assets
 pixi shell
 ```
 
-### Option 2. Using the TorchScript model
+### Option 2. Using the TorchScript model (legacy)
+
+PyTorch 2.16 removed `torch.jit.load`. Use the pure-PyTorch model (Option 4) instead.
 
 ```bash
 # Install MHR
@@ -104,10 +106,11 @@ mhr_model = MHR.from_files(device=torch.device("cpu"), lod=1)
 ### Run the Demo
 
 ```bash
+mhr-download-assets --lod 1
 python demo.py
 ```
 
-This will generate a test MHR mesh and compare outputs with the TorchScript model.
+This generates `test.ply` with the pure-PyTorch LOD 1 model. If `assets/mhr_model.pt` is also present and PyTorch supports `torch.jit.load`, the demo compares the two models.
 
 The demo saves the mesh with trimesh. The Pixi environment includes it; with a pip install, run `pip install "trimesh>=4.8.3,<6"` first.
 
