@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check an installed MHR against the TorchScript model from the same assets.
+"""Check an installed MHR and compare with TorchScript when available.
 
 Usage: python check_forward.py
 
@@ -20,9 +20,12 @@ Run it from the directory where mhr-download-assets extracted ./assets, so
 that MHR.from_files() finds the assets the way it does for users.
 """
 
+from pathlib import Path
+
 import torch
-from mhr.io import get_default_asset_folder
-from mhr.mhr import MHR
+from mhr.io import RIG_FILE_NAME, get_default_asset_folder
+
+_HAS_TORCHSCRIPT = hasattr(torch.jit, "load")
 
 # A wrong PyMomentum build gives offsets of centimeters; matching builds stay
 # below 1e-3 cm.
@@ -36,22 +39,45 @@ def main() -> None:
     pose = 0.2 * (torch.rand(batch_size, 204) - 0.5)
     expression = 0.3 * torch.randn(batch_size, 72)
 
-    model = MHR.from_files(device=torch.device("cpu"), lod=1)
-    assets = get_default_asset_folder()
-    print(f"assets {assets}")
-    reference = torch.jit.load(str(assets / "mhr_model.pt"))
-    with torch.no_grad():
-        verts, _ = model(identity, pose, expression)
-        verts_ref, _ = reference(identity, pose, expression)
+    assets = get_default_asset_folder(RIG_FILE_NAME)
+    converted = (assets / RIG_FILE_NAME).is_file()
+    if converted:
+        from mhr import MHR
+    else:
+        # The pip jobs exercise PyMomentum with the original FBX assets.
+        from mhr.mhr import MHR
 
-    offset = (verts - verts_ref).abs()
+        assets = get_default_asset_folder()
+
+    print(f"assets {assets}")
+    model = MHR.from_files(device=torch.device("cpu"), lod=1)
+    inputs = identity, pose, expression
+    with torch.no_grad():
+        verts, skeleton = model(*inputs)
     print(f"vertices {tuple(verts.shape)}")
-    print(
-        f"offset from TorchScript: mean {offset.mean():.3g} cm, "
-        f"max {offset.max():.3g} cm"
-    )
-    if offset.max() >= MAX_OFFSET_CM:
-        raise SystemExit("MHR does not match the TorchScript model")
+    if not torch.isfinite(verts).all() or not torch.isfinite(skeleton).all():
+        raise SystemExit("MHR returned non-finite values")
+
+    path = assets / "mhr_model.pt"
+    if _HAS_TORCHSCRIPT and (not converted or path.is_file()):
+        _compare_with_torchscript(path, inputs, verts)
+
+
+if _HAS_TORCHSCRIPT:
+
+    @torch.no_grad()
+    def _compare_with_torchscript(
+        path: Path, inputs: tuple, verts: torch.Tensor
+    ) -> None:
+        reference = torch.jit.load(str(path))
+        verts_ref, _ = reference(*inputs)
+        offset = (verts - verts_ref).abs()
+        print(
+            f"offset from TorchScript: mean {offset.mean():.3g} cm, "
+            f"max {offset.max():.3g} cm"
+        )
+        if offset.max() >= MAX_OFFSET_CM:
+            raise SystemExit("MHR does not match the TorchScript model")
 
 
 if __name__ == "__main__":

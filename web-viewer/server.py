@@ -22,7 +22,7 @@ from exporters import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-DEFAULT_MODEL_PATH = PROJECT_ROOT.parent / "assets" / "mhr_model.pt"
+DEFAULT_MODEL_PATH = PROJECT_ROOT.parent / "assets"
 STATIC_ROOT = PROJECT_ROOT / "static"
 THREE_ROOT = PROJECT_ROOT / "node_modules" / "three"
 LOD_MAPPING_ROOT = PROJECT_ROOT.parent / "tools" / "mhr_LOD_conversion"
@@ -95,28 +95,66 @@ class GeometrySnapshot:
 
 
 class MHREngine:
-    """Thread-safe state and inference wrapper around the TorchScript model."""
+    """Thread-safe state and inference wrapper around the LOD 1 model."""
 
     def __init__(self, model_path: Path) -> None:
-        if not model_path.is_file():
-            raise FileNotFoundError(
-                f"MHR model not found at {model_path}. "
-                "Pass --model with the path to mhr_model.pt."
-            )
-
-        self.model_path = model_path
         self.lock = threading.RLock()
-        self.model = torch.jit.load(str(model_path), map_location="cpu").eval()
         self.lod = 1
         self.apply_correctives = True
-        self.identity_count = int(self.model.get_num_identity_blendshapes())
+        if not model_path.is_file():
+            has_rig = (model_path / "rig.npz").is_file()
+            has_lod = (model_path / "lod1.npz").is_file()
+            # Older downloads contain only the TorchScript model and FBX assets.
+            scripted = model_path / "mhr_model.pt"
+            if not has_rig and not has_lod and scripted.is_file():
+                model_path = scripted
+            elif not (has_rig and has_lod):
+                raise FileNotFoundError(
+                    f"Expected rig.npz and lod1.npz in {model_path}. "
+                    "Run mhr-download-assets --lod 1 and pass --model with the "
+                    "extracted assets directory."
+                )
+        self.model_path = model_path
+        if model_path.is_file():
+            if not hasattr(torch.jit, "load"):
+                raise RuntimeError(
+                    "This PyTorch cannot load TorchScript. Run mhr-download-assets "
+                    "--lod 1 and pass --model with the extracted assets directory."
+                )
+            self.model = torch.jit.load(str(model_path), map_location="cpu").eval()
+            self.identity_count = int(self.model.get_num_identity_blendshapes())
+            self.pose_names = list(self.model.get_parameter_names())[
+                : -self.identity_count
+            ]
+            self.pose_limits = self.model.get_parameter_limits()[
+                : len(self.pose_names)
+            ].numpy()
+            source_joint_indices, source_joint_weights = self.model.get_lbsw()
+        else:
+            from mhr import MHR
 
-        all_names = list(self.model.get_parameter_names())
-        self.pose_names = all_names[: -self.identity_count]
-        all_limits = (
-            self.model.get_parameter_limits().detach().cpu().numpy().astype(np.float32)
-        )
-        self.pose_limits = all_limits[: len(self.pose_names)]
+            self.model = MHR.from_files(model_path, device="cpu", lod=1).eval()
+            character = self.model.character_torch
+            self.identity_count = self.model.get_num_identity_blendshapes()
+            shape_count = (
+                self.identity_count + self.model.get_num_face_expression_blendshapes()
+            )
+            self.pose_names = character.parameter_transform.parameter_names[
+                :-shape_count
+            ]
+            # The scripted viewer uses [-10, 10] for unconstrained root parameters.
+            limits = character.parameter_limits
+            self.pose_limits = np.tile(
+                np.array([-10, 10], dtype=np.float32), (len(self.pose_names), 1)
+            )
+            self.pose_limits[limits.minmax_parameter_index.numpy()] = torch.stack(
+                (limits.minmax_min, limits.minmax_max), dim=1
+            ).numpy()
+            skinning = character.linear_blend_skinning
+            source_joint_indices, source_joint_weights = (
+                skinning.skin_indices,
+                skinning.skin_weights,
+            )
         self.pose_values = np.zeros(len(self.pose_names), dtype=np.float32)
         self.identity_values = np.zeros(self.identity_count, dtype=np.float32)
         self.expression_values = np.zeros(72, dtype=np.float32)
@@ -138,7 +176,6 @@ class MHREngine:
             .numpy()
             .astype(np.uint32)
         )
-        source_joint_indices, source_joint_weights = self.model.get_lbsw()
         self.source_joint_indices = (
             source_joint_indices.detach().cpu().numpy().astype(np.uint16)
         )
@@ -148,7 +185,7 @@ class MHREngine:
         self.source_vertex_count = int(self.source_joint_indices.shape[0])
         self.lod_faces, self.lod_mappings = self._load_lod_assets()
         self.faces = self.lod_faces[self.lod]
-        self.joint_names = list(self.model.get_joint_names())
+        self.joint_names = list(self.model.character_torch.skeleton.joint_names)
         self.joint_parents = [
             int(value) for value in self.model.character_torch.skeleton.joint_parents
         ]
@@ -204,9 +241,8 @@ class MHREngine:
 
     def _build_influence_mapping(self) -> dict[str, list[str]]:
         num_joints = len(self.joint_names)
-        influence_matrix = (
-            self.model.get_parameter_transform().detach().cpu().numpy().astype(bool).T
-        )
+        transform = self.model.character_torch.parameter_transform.parameter_transform
+        influence_matrix = transform.detach().cpu().numpy().astype(bool).T
         result: dict[str, list[str]] = {}
         for name, joint_mask in zip(self.pose_names, influence_matrix, strict=False):
             influenced = joint_mask.reshape(num_joints, 7).any(axis=1)
@@ -668,7 +704,7 @@ def parse_args() -> argparse.Namespace:
         "--model",
         type=Path,
         default=DEFAULT_MODEL_PATH,
-        help=f"Path to mhr_model.pt (default: {DEFAULT_MODEL_PATH})",
+        help=f"LOD 1 assets directory or legacy mhr_model.pt (default: {DEFAULT_MODEL_PATH})",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8891)

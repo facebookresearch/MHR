@@ -83,15 +83,17 @@ class TestSparseLinear(unittest.TestCase):
             )
         )
 
-    def test_jit_trace(self):
-        layer = _make_layer(bias=True)
-        x = torch.randn(4, 6)
-        with warnings.catch_warnings():
-            # Recent PyTorch versions mark torch.jit.trace as deprecated.
-            warnings.simplefilter("ignore", FutureWarning)
-            traced = torch.jit.trace(layer, (x,))
-        y = torch.randn(5, 6)
-        torch.testing.assert_close(traced(y), layer(y))
+    if hasattr(torch.jit, "trace"):
+
+        def test_jit_trace(self):
+            layer = _make_layer(bias=True)
+            x = torch.randn(4, 6)
+            with warnings.catch_warnings():
+                # Recent PyTorch versions mark torch.jit.trace as deprecated.
+                warnings.simplefilter("ignore", FutureWarning)
+                traced = torch.jit.trace(layer, (x,))
+            y = torch.randn(5, 6)
+            torch.testing.assert_close(traced(y), layer(y))
 
 
 if __name__ == "__main__":

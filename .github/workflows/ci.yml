@@ -58,4 +58,5 @@ jobs:
 
       - name: Test demo
         run: |
+          pixi run -e ${{ matrix.python-version }} download-assets --lod 1
           pixi run -e ${{ matrix.python-version }} demo

@@ -2,7 +2,7 @@
 
 A local, interactive web viewer for the [Momentum Human Rig (MHR)](../README.md).
 It renders an MHR character with Three.js in the browser and evaluates the
-official TorchScript model with a small Flask backend running on the local
+LOD 1 model in PyTorch with a small Flask backend running on the local
 machine.
 
 The viewer is intentionally standalone: it reads the model assets from the
@@ -30,8 +30,7 @@ four normalized skinning influences per vertex.
 - The repository's Python environment (Python 3.12 or later)
 - Node.js and npm
 - An MHR checkout with its release assets available, including:
-  - `assets/mhr_model.pt`
-  - `assets/lod0.fbx` through `assets/lod6.fbx`
+  - `assets/rig.npz` and `assets/lod1.npz` (run `mhr-download-assets --lod 1` from the checkout root)
   - `tools/mhr_LOD_conversion/lod1_to_lodN_mapping.npz`
 
 The viewer is developed as a local application. It binds to `127.0.0.1` by
@@ -60,12 +59,15 @@ python server.py
 
 Then open <http://127.0.0.1:8891>.
 
-`server.py` automatically looks for the model at `../assets/mhr_model.pt`. To
-use a different model location or port:
+`server.py` looks for the converted LOD 1 assets in `../assets`. To use
+another folder or port:
 
 ```powershell
-python server.py --model "C:\path\to\mhr_model.pt" --port 8891
+python server.py --model "C:\path\to\assets" --port 8891
 ```
+
+On PyTorch versions with `torch.jit.load`, `--model` also accepts `mhr_model.pt`.
+The viewer uses that file for older downloads without `rig.npz`.
 
 Use `--no-browser` to prevent the server from opening a browser window.
 
@@ -103,13 +105,13 @@ Browser (Three.js)
                  | HTTP and packed binary arrays
                  v
 Flask server (server.py)
-                 | TorchScript inference
+                 | PyTorch inference
                  v
 MHR model + official LOD mappings + FBX topology
 ```
 
 `server.py` owns a single thread-safe character state and evaluates the native
-TorchScript LOD 1 model on CPU. Other LODs are produced by applying MHR's
+PyTorch LOD 1 model on CPU. Other LODs are produced by applying MHR's
 official barycentric mappings to that result. The backend converts the model's
 centimeter-space vertices to meters before returning them to Three.js.
 
